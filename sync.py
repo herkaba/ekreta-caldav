@@ -7,12 +7,14 @@ import warnings
 from datetime import datetime, timedelta
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 from caldav import DAVClient
 from dotenv import load_dotenv
 from icalendar import Calendar, Event
 from selenium import webdriver
+from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
@@ -37,8 +39,9 @@ try:
 except ImportError:
     classes = {}
 
-TEMP_DIR.mkdir(parents=True, exist_ok=True)
-LOG_DIR.mkdir(parents=True, exist_ok=True)
+for directory in (TEMP_DIR, LOG_DIR):
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory.chmod(0o700)
 
 logger = logging.getLogger("ekreta-sync")
 logger.setLevel(logging.INFO)
@@ -55,6 +58,7 @@ file_handler = RotatingFileHandler(
     backupCount=5,
     encoding="utf-8",
 )
+LOG_FILE.chmod(0o600)
 file_handler.setFormatter(formatter)
 logger.addHandler(file_handler)
 
@@ -75,10 +79,10 @@ class SyncStats:
 
 
 class KretaLogin:
-    def __init__(self):
-        self.username = os.getenv("kreta_usr")
-class KretaLogin:
-    PROFILE_DIR = BASE_DIR / "chrome-profile"
+    PROFILE_DIR = Path(os.getenv("KRETA_PROFILE_DIR") or (
+        Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+        / "ekreta-caldav" / "chrome-profile"
+    )).expanduser()
 
     def __init__(self):
         self.username = os.getenv("kreta_usr")
@@ -93,7 +97,8 @@ class KretaLogin:
         if not os.path.isfile(CHROMEDRIVER_PATH) or not os.access(CHROMEDRIVER_PATH, os.X_OK):
             raise RuntimeError(f"ChromeDriver nem futtatható: {CHROMEDRIVER_PATH}")
 
-        KretaLogin.PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+        KretaLogin.PROFILE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        KretaLogin.PROFILE_DIR.chmod(0o700)
 
         options = Options()
         options.binary_location = CHROME_PATH
@@ -133,6 +138,18 @@ class KretaLogin:
             or driver.find_elements(By.ID, "ReCaptchaPublicKey")
         )
 
+    @staticmethod
+    def interactable(locator):
+        def find(driver):
+            for element in driver.find_elements(*locator):
+                try:
+                    if element.is_displayed() and element.is_enabled() and element.get_attribute("readonly") is None:
+                        return element
+                except StaleElementReferenceException:
+                    continue
+            return False
+        return find
+
     def login_and_save_html(self):
         driver = None
         stage = "driver_start"
@@ -154,20 +171,26 @@ class KretaLogin:
 
                 stage = "username"
                 username = wait.until(
-                    EC.presence_of_element_located((By.ID, "UserName"))
+                    self.interactable((By.ID, "UserName")),
+                    "No visible, enabled, editable UserName field",
                 )
-                password = wait.until(
-                    EC.presence_of_element_located((By.ID, "Password"))
-                )
-
                 username.clear()
                 username.send_keys(self.username)
+
+                stage = "password"
+                password = wait.until(
+                    self.interactable((By.ID, "Password")),
+                    "No visible, enabled, editable Password field",
+                )
                 password.clear()
                 password.send_keys(self.password)
 
                 stage = "login_button"
+                if self.has_recaptcha(driver):
+                    raise RuntimeError("A KRÉTA reCAPTCHA validációt kér. Manuális bejelentkezés szükséges.")
                 wait.until(
-                    EC.element_to_be_clickable((By.ID, "submit-btn"))
+                    self.interactable((By.ID, "submit-btn")),
+                    "No visible, enabled login button",
                 ).click()
 
                 stage = "role_or_dashboard"
@@ -301,30 +324,22 @@ class KretaLogin:
             HTML_FILE.write_text(html, encoding="utf-8")
 
         except Exception as exc:
+            # Never log OAuth query parameters or save login pages containing credentials.
+            location = "-"
             if driver is not None:
                 try:
-                    (TEMP_DIR / "error_page.html").write_text(
-                        driver.page_source,
-                        encoding="utf-8",
-                    )
+                    url = urlsplit(driver.current_url)
+                    location = f"{url.scheme}://{url.hostname}{url.path}"
                 except Exception:
                     pass
 
-                try:
-                    driver.save_screenshot(str(TEMP_DIR / "error.png"))
-                except Exception:
-                    pass
-
-                try:
-                    current_url = driver.current_url
-                except Exception:
-                    current_url = "-"
-            else:
-                current_url = "-"
-
+            detail = str(exc).split("Stacktrace:", 1)[0].strip().splitlines()
+            detail = detail[0] if detail else ""
+            for secret in (self.username, self.password):
+                if secret:
+                    detail = detail.replace(secret, "[redacted]")
             raise RuntimeError(
-                f"kreta_stage={stage}; url={current_url}; "
-                f"{type(exc).__name__}: {str(exc).strip()}"
+                f"kreta_stage={stage}; {type(exc).__name__}: {detail[:300]}; url={location}"
             ) from exc
 
         finally:

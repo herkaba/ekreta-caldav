@@ -79,9 +79,12 @@ If you use Conda, activate the environment inside `run_sync.sh` before running `
 - If Chromedriver fails: ensure your browser and Chromedriver versions match and that the binary is executable.
 - The chromedriver path is hardcoded; change the path in `KretaLogin.setup_driver()` if needed.
 - If e‑Kréta changes their HTML layout, `GetSchedule.parse_html()` may need updates.
-- `temp/orarend.html` is overwritten each run; cookies are handled temporarily.
+- `temp/orarend.html` is overwritten each run; the browser session is persisted locally outside the repository.
 
 **Security**
+- Chrome uses `$XDG_STATE_HOME/ekreta-caldav/chrome-profile` (default: `~/.local/state/ekreta-caldav/chrome-profile`). Override with `KRETA_PROFILE_DIR` if needed. Never commit or share the profile, logs or temporary HTML.
+- If KRÉTA requires reCAPTCHA, sign in manually using the same profile; the script does not bypass CAPTCHA.
+- Previously committed profile data or logs must be treated as potentially exposed. Revoke affected sessions and clean repository history separately.
 - Keep `.env` out of version control. Add secrets to your CI/CD secret manager if automating remotely.
 
 **License**

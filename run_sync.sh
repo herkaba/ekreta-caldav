@@ -1,8 +1,13 @@
 #!/bin/bash
-set -u
+set -eu
+umask 077
 
-LOG="/home/noirbit/Programs/ekreta-caldav/sync.log"
+cd /home/noirbit/Programs/ekreta-caldav
+mkdir -p -m 700 logs
+chmod 700 logs
+LOG="logs/wrapper.log"
 exec >>"$LOG" 2>&1
+chmod 600 "$LOG"
 
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') START ====="
 
@@ -11,8 +16,8 @@ conda activate ekreta
 
 cd /home/noirbit/Programs/ekreta-caldav || exit 1
 
-python -u /home/noirbit/Programs/ekreta-caldav/sync.py
-STATUS=$?
+STATUS=0
+python -u /home/noirbit/Programs/ekreta-caldav/sync.py || STATUS=$?
 
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') END exit=$STATUS ====="
 echo

@@ -1,5 +1,10 @@
 .env
-temp/
-sync.log
-__pycache__/
 config.py
+__pycache__/
+*.py[cod]
+.venv/
+temp/
+logs/
+sync.log*
+chrome-profile/
+*.working
