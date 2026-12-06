@@ -14,7 +14,12 @@ from caldav import DAVClient
 from dotenv import load_dotenv
 from icalendar import Calendar, Event
 from selenium import webdriver
-from selenium.common.exceptions import StaleElementReferenceException
+from selenium.common.exceptions import (
+    ElementClickInterceptedException,
+    ElementNotInteractableException,
+    StaleElementReferenceException,
+    TimeoutException,
+)
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
@@ -150,6 +155,70 @@ class KretaLogin:
             return False
         return find
 
+    @staticmethod
+    def hit_test(driver, element):
+        # Read-only DOM inspection: never remove or bypass an overlay.
+        return driver.execute_script("""
+            const el = arguments[0], r = el.getBoundingClientRect();
+            const l = Math.max(0, r.left), t = Math.max(0, r.top);
+            const right = Math.min(innerWidth, r.right);
+            const bottom = Math.min(innerHeight, r.bottom);
+            if (right <= l || bottom <= t)
+                return {ready: false, blocker: "outside viewport"};
+            const hit = document.elementFromPoint((l + right) / 2, (t + bottom) / 2);
+            if (hit && (hit === el || el.contains(hit)))
+                return {ready: true, blocker: ""};
+            return {ready: false, blocker: hit ?
+                hit.tagName + (hit.id ? "#" + hit.id : "") +
+                (typeof hit.className === "string" && hit.className ?
+                    "." + hit.className.trim().replace(/\\s+/g, ".") : "") :
+                "no hit target"};
+        """, element)
+
+    def use_login_control(self, driver, wait, field_id, value=None):
+        locator = (By.ID, field_id)
+        find = self.interactable(locator)
+        blocker = "no visible, enabled, editable control"
+
+        def operate(d):
+            nonlocal blocker
+            if self.has_recaptcha(d):
+                raise RuntimeError("A KRÉTA reCAPTCHA validációt kér. Manuális bejelentkezés szükséges.")
+
+            try:
+                element = find(d)
+                if not element:
+                    blocker = "no visible, enabled, editable control"
+                    return False
+                state = self.hit_test(d, element)
+                if not state["ready"]:
+                    blocker = state["blocker"]
+                    return False
+
+                element.click()
+                if value is not None:
+                    element.clear()
+                    if self.has_recaptcha(d):
+                        raise RuntimeError("A KRÉTA reCAPTCHA validációt kér. Manuális bejelentkezés szükséges.")
+                    state = self.hit_test(d, element)
+                    if not state["ready"]:
+                        blocker = state["blocker"]
+                        return False
+                    element.send_keys(value)
+                    if element.get_property("value") != value:
+                        blocker = "input value did not match"
+                        return False
+                return True
+            except (ElementClickInterceptedException, ElementNotInteractableException,
+                    StaleElementReferenceException) as exc:
+                blocker = type(exc).__name__
+                return False
+
+        try:
+            wait.until(operate)
+        except TimeoutException as exc:
+            raise RuntimeError(f"{field_id} blocked: {blocker[:160]}") from exc
+
     def login_and_save_html(self):
         driver = None
         stage = "driver_start"
@@ -170,28 +239,13 @@ class KretaLogin:
                     )
 
                 stage = "username"
-                username = wait.until(
-                    self.interactable((By.ID, "UserName")),
-                    "No visible, enabled, editable UserName field",
-                )
-                username.clear()
-                username.send_keys(self.username)
+                self.use_login_control(driver, wait, "UserName", self.username)
 
                 stage = "password"
-                password = wait.until(
-                    self.interactable((By.ID, "Password")),
-                    "No visible, enabled, editable Password field",
-                )
-                password.clear()
-                password.send_keys(self.password)
+                self.use_login_control(driver, wait, "Password", self.password)
 
                 stage = "login_button"
-                if self.has_recaptcha(driver):
-                    raise RuntimeError("A KRÉTA reCAPTCHA validációt kér. Manuális bejelentkezés szükséges.")
-                wait.until(
-                    self.interactable((By.ID, "submit-btn")),
-                    "No visible, enabled login button",
-                ).click()
+                self.use_login_control(driver, wait, "submit-btn")
 
                 stage = "role_or_dashboard"
                 try:
